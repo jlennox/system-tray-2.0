@@ -14,7 +14,7 @@ default-members = [".", "tray-hook"]
 
 [workspace.package]
 # The release workflow requires the pushed tag to be "v" + this.
-version = "0.1.0"
+version = "0.1.1"
 license = "MIT"
 
 [dependencies]
