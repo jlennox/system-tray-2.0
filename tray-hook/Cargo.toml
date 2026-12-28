@@ -1,0 +1,21 @@
+[package]
+name = "tray-hook"
+version.workspace = true
+edition = "2024"
+rust-version = "1.99"
+description = "Loaded into Explorer's taskbar thread to report Shell_NotifyIcon calls to System Tray 2.0."
+license.workspace = true
+publish = false
+
+[lib]
+# cdylib is the library loaded into Explorer; rlib lets the app share the protocol.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies.windows]
+version = "0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_UI_WindowsAndMessaging",
+]

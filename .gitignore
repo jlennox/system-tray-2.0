@@ -1,0 +1,4 @@
+/target
+
+# Machine-specific cargo settings, such as a target-dir outside a synced folder.
+/.cargo/config.toml

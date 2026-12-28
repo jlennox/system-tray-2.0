@@ -1,0 +1,89 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds both architectures and publishes a
+# GitHub release with one zip for each.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+  # The C runtime is linked in, so the release doesn't need the Visual C++
+  # redistributable (tray_hook.dll has to load inside Explorer regardless).
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-cpu=x86-64-v3 -C target-feature=+crt-static
+  CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - name: x86_64-v3
+            target: x86_64-pc-windows-msvc
+          - name: arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+
+      - name: Check the tag matches the Cargo.toml version
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $metadata = cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'system-tray-2').version
+          if (-not $version) { throw "Couldn't find the system-tray-2 version in cargo metadata." }
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME doesn't match the Cargo.toml version ($version); expected v$version."
+          }
+
+      # The runner is x64, so only that build's tests can run.
+      - name: Test
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package
+        run: |
+          $name = "system-tray-2-$env:GITHUB_REF_NAME-${{ matrix.name }}"
+          $output = "target/${{ matrix.target }}/release"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item "$output/system-tray-2.exe", "$output/tray_hook.dll", README.md, LICENSE -Destination $name
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: system-tray-2-*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" artifacts/*.zip \
+            --verify-tag \
+            --generate-notes \
+            --title "System Tray 2.0 $GITHUB_REF_NAME"
