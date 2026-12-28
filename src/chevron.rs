@@ -19,8 +19,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants, UIA_AutomationIdPropertyId,
-    UIA_ClassNamePropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Children, TreeScope_Descendants,
+    UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId, UIA_NamePropertyId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -45,6 +45,9 @@ const LAYOUT_SETTLE_DELAY: Duration = Duration::from_millis(200);
 const MENU_CLASS_NAME: &str = "#32768";
 const CHEVRON_AUTOMATION_ID: &str = "SystemTrayIcon";
 const CHEVRON_CLASS_NAME: &str = "SystemTray.NormalButton";
+/// Segoe Fluent Icons' ChevronUpMed, ChevronDownMed, ChevronLeftMed and
+/// ChevronRightMed. Explorer uses the first on a taskbar at the bottom.
+const CHEVRON_GLYPHS: [&str; 4] = ["\u{E971}", "\u{E972}", "\u{E973}", "\u{E974}"];
 
 struct HookState {
     chevron: Option<RECT>,
@@ -253,7 +256,7 @@ fn run_locator(requests: Receiver<()>) {
     }
     match unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) } {
         Ok(automation) => {
-            let mut locator = Locator { automation, element: None, published: None };
+            let mut locator = Locator { automation, element: None, published: None, problem: None };
             locator.refresh();
             loop {
                 match requests.recv_timeout(REFRESH_INTERVAL) {
@@ -276,6 +279,30 @@ struct Locator {
     automation: IUIAutomation,
     element: Option<IUIAutomationElement>,
     published: Option<RECT>,
+    /// Why the last search failed, to log it once rather than every second.
+    problem: Option<String>,
+}
+
+/// A tray button with the chevron's automation ID and class.
+struct Candidate {
+    element: IUIAutomationElement,
+    /// The non-empty texts drawn in the button.
+    texts: Vec<String>,
+}
+
+impl Candidate {
+    fn is_chevron(&self) -> bool {
+        has_chevron_glyph(&self.texts)
+    }
+
+    fn describe(&self) -> windows::core::Result<String> {
+        let (name, bounds) = unsafe { (self.element.CurrentName()?, self.element.CurrentBoundingRectangle()?) };
+        Ok(format!("{:?} showing {:?} at {bounds:?}", name.to_string(), self.texts))
+    }
+}
+
+fn has_chevron_glyph(texts: &[String]) -> bool {
+    texts.iter().any(|text| CHEVRON_GLYPHS.contains(&text.as_str()))
 }
 
 impl Locator {
@@ -307,33 +334,102 @@ impl Locator {
         }
     }
 
-    /// The chevron is the tray button with automation ID "SystemTrayIcon" and
-    /// class "SystemTray.NormalButton" (the clock, volume and network buttons
-    /// share the ID but not the class; pinned icons have "NotifyItemIcon").
-    fn find_chevron(&self) -> Option<IUIAutomationElement> {
-        let taskbar = tray_observer::find_explorer_tray()?;
-        let result = (|| -> windows::core::Result<Option<IUIAutomationElement>> {
-            let automation = &self.automation;
-            let root = unsafe { automation.ElementFromHandle(taskbar) }?;
-            let condition = unsafe {
-                automation.CreateAndCondition(
-                    &automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(CHEVRON_AUTOMATION_ID))?,
-                    &automation.CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from(CHEVRON_CLASS_NAME))?,
-                )
-            }?;
-            let matches = unsafe { root.FindAll(TreeScope_Descendants, &condition) }?;
-            match unsafe { matches.Length() }? {
-                0 => Ok(None),
-                1 => Ok(Some(unsafe { matches.GetElement(0) }?)),
-                count => {
-                    log_warn!("Found {count} buttons that look like the chevron; not intercepting.");
-                    Ok(None)
+    fn find_chevron(&mut self) -> Option<IUIAutomationElement> {
+        let (chevron, problem) = match self.search() {
+            Ok(chevron) => (chevron, None),
+            Err(error) => (None, Some(error)),
+        };
+        if problem != self.problem {
+            if let Some(problem) = &problem {
+                log_warn!("{problem}");
+            }
+            self.problem = problem;
+        }
+        chevron
+    }
+
+    /// The chevron is told apart from the buttons that share its automation ID
+    /// and class, such as the input language button, by the glyph it shows.
+    /// Its name would do too, but that's translated.
+    fn search(&self) -> AppResult<Option<IUIAutomationElement>> {
+        let Some(taskbar) = tray_observer::find_explorer_tray() else { return Ok(None) };
+        let mut candidates =
+            self.find_candidates(taskbar).context("Looking for the chevron with UI Automation failed")?;
+        let chevron_count = candidates.iter().filter(|candidate| candidate.is_chevron()).count();
+        if chevron_count == 1 {
+            candidates.retain(Candidate::is_chevron);
+            return Ok(candidates.pop().map(|candidate| candidate.element));
+        }
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let descriptions = candidates
+            .iter()
+            .map(Candidate::describe)
+            .collect::<windows::core::Result<Vec<_>>>()
+            .context("Describing the tray buttons failed")?;
+        Err(format!(
+            "{chevron_count} of these tray buttons show the chevron's glyph, not 1; not intercepting: {}.",
+            descriptions.join("; ")
+        ))
+    }
+
+    /// The tray buttons with automation ID "SystemTrayIcon" and class
+    /// "SystemTray.NormalButton" (the clock, volume and network buttons share
+    /// the ID but not the class; pinned icons have "NotifyItemIcon").
+    fn find_candidates(&self, taskbar: HWND) -> windows::core::Result<Vec<Candidate>> {
+        let automation = &self.automation;
+        unsafe {
+            let condition = automation.CreateAndCondition(
+                &automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(CHEVRON_AUTOMATION_ID))?,
+                &automation.CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from(CHEVRON_CLASS_NAME))?,
+            )?;
+            let matches = automation.ElementFromHandle(taskbar)?.FindAll(TreeScope_Descendants, &condition)?;
+            (0..matches.Length()?)
+                .map(|index| {
+                    let element = matches.GetElement(index)?;
+                    let texts = self.button_texts(&element)?;
+                    Ok(Candidate { element, texts })
+                })
+                .collect()
+        }
+    }
+
+    fn button_texts(&self, button: &IUIAutomationElement) -> windows::core::Result<Vec<String>> {
+        let automation = &self.automation;
+        let mut texts = Vec::new();
+        unsafe {
+            // The texts in a button are only in the raw view.
+            let request = automation.CreateCacheRequest()?;
+            request.SetTreeFilter(&automation.RawViewCondition()?)?;
+            request.AddProperty(UIA_NamePropertyId)?;
+            let children =
+                button.FindAllBuildCache(TreeScope_Children, &automation.CreateTrueCondition()?, &request)?;
+            for index in 0..children.Length()? {
+                let text = children.GetElement(index)?.CachedName()?.to_string();
+                if !text.is_empty() {
+                    texts.push(text);
                 }
             }
-        })();
-        result.unwrap_or_else(|error| {
-            log_warn!("Looking for the chevron with UI Automation failed: {error}");
-            None
-        })
+        }
+        Ok(texts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn only_the_chevron_glyph_identifies_the_chevron() {
+        assert!(has_chevron_glyph(&texts(&["\u{E971}"])));
+        assert!(!has_chevron_glyph(&texts(&["ENG", "US"])));
+        assert!(!has_chevron_glyph(&texts(&["DEU"])));
+        assert!(!has_chevron_glyph(&texts(&["\u{E839}"])));
+        assert!(!has_chevron_glyph(&[]));
     }
 }
