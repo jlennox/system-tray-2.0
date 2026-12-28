@@ -61,9 +61,8 @@ pub fn app() -> &'static App {
 pub fn save_settings() {
     let app = app();
     if let Err(error) = app.settings.borrow().save(&app.settings_path) {
-        let message = format!("Couldn't save settings: {error}");
-        log_error!("{message}");
-        show_error(&message);
+        log_error!("settings: save failed: {error}");
+        show_error(&format!("Couldn't save settings: {error}"));
     }
 }
 
@@ -92,7 +91,13 @@ pub fn run(options: Options) -> AppResult<()> {
         None => settings::default_path()?,
     };
     let settings = Settings::load(&settings_path)?;
-    log_info!("Settings: {}", settings_path.display());
+    log_info!(
+        "settings: loaded path=\"{}\" theme={:?} open_position={:?} higher_border_contrast={}",
+        settings_path.display(),
+        settings.theme,
+        settings.open_position,
+        settings.higher_border_contrast
+    );
 
     let app: &'static App = Box::leak(Box::new(App {
         mode: options.mode,
@@ -163,7 +168,7 @@ impl SingleInstance {
 impl Drop for SingleInstance {
     fn drop(&mut self) {
         if let Err(error) = unsafe { CloseHandle(self.0) } {
-            log_warn!("Closing the single-instance mutex failed: {error}");
+            log_warn!("instance: CloseHandle(mutex) failed: {error}");
         }
     }
 }

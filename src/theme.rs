@@ -51,7 +51,7 @@ pub fn system_uses_light_theme() -> bool {
         )
     };
     if status.is_err() {
-        log_warn!("Couldn't read SystemUsesLightTheme ({status:?}); assuming light.");
+        log_warn!("theme: RegGetValueW(SystemUsesLightTheme) failed: {status:?} default=light");
         return true;
     }
     value != 0
@@ -110,7 +110,7 @@ fn accent_color(light: bool) -> COLORREF {
     match UISettings::new().and_then(|settings| settings.GetColorValue(shade)) {
         Ok(color) => rgb(color.R, color.G, color.B),
         Err(error) => {
-            log_error!("Couldn't read the accent color: {error}");
+            log_error!("theme: GetColorValue(accent) failed: {error}");
             if light { rgb(0x00, 0x5F, 0xB8) } else { rgb(0x60, 0xCD, 0xFF) }
         }
     }

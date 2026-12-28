@@ -31,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Error;
 
 use crate::tray_observer;
-use crate::win::{AppResult, Context, make_long, module_instance, rect_contains};
+use crate::win::{AppResult, Context, describe_rect, make_long, module_instance, rect_contains};
 
 /// Posted to the controller window; lParam is the chevron's center.
 pub const CHEVRON_CLICKED_MESSAGE: u32 = WM_APP + 2;
@@ -118,16 +118,16 @@ pub fn stop() {
     let Some(threads) = THREADS.lock().expect("the threads lock isn't poisoned").take() else { return };
     if let Some((hook_thread_id, hook)) = threads.hook {
         if let Err(error) = unsafe { PostThreadMessageW(hook_thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) } {
-            log_error!("Asking the mouse hook thread to stop failed: {error}");
+            log_error!("chevron: PostThreadMessageW(mouse hook, WM_QUIT) failed: {error}");
         }
         if hook.join().is_err() {
-            log_error!("The mouse hook thread panicked.");
+            log_error!("chevron: mouse hook thread panicked");
         }
     }
     // Dropping the sender ends the locator's wait.
     *LOCATOR_REQUESTS.lock().expect("the locator requests lock isn't poisoned") = None;
     if threads.locator.join().is_err() {
-        log_error!("The chevron locator thread panicked.");
+        log_error!("chevron: locator thread panicked");
     }
 }
 
@@ -146,7 +146,7 @@ fn send_request(request: LocatorRequest) {
     if let Some(sender) = LOCATOR_REQUESTS.lock().expect("the locator requests lock isn't poisoned").as_ref()
         && sender.send(request).is_err()
     {
-        log_warn!("The chevron locator thread has stopped.");
+        log_warn!("chevron: request dropped, locator thread stopped");
     }
 }
 
@@ -181,7 +181,7 @@ fn run_hook_thread(ready: Sender<AppResult<u32>>) {
         match unsafe { GetMessageW(&mut message, None, 0, 0) }.0 {
             0 => break,
             -1 => {
-                log_error!("GetMessageW on the mouse hook thread failed: {}", Error::from_thread());
+                log_error!("chevron: GetMessageW(mouse hook) failed: {}", Error::from_thread());
                 break;
             }
             _ => unsafe {
@@ -190,13 +190,13 @@ fn run_hook_thread(ready: Sender<AppResult<u32>>) {
         }
     }
     if let Err(error) = unsafe { UnhookWindowsHookEx(hook) } {
-        log_error!("UnhookWindowsHookEx failed: {error}");
+        log_error!("chevron: UnhookWindowsHookEx failed: {error}");
     }
 }
 
 fn send_ready(ready: &Sender<AppResult<u32>>, result: AppResult<u32>) {
     if ready.send(result).is_err() {
-        log_error!("Nobody was waiting for the mouse hook thread.");
+        log_error!("chevron: mouse hook thread ready, receiver gone");
     }
 }
 
@@ -222,7 +222,7 @@ fn handle_mouse(message: u32, information: &MSLLHOOKSTRUCT) -> bool {
                 && !injected
             {
                 if unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } < 0 {
-                    log_info!("Shift+click on the chevron; letting Explorer open its own flyout.");
+                    log_info!("chevron: shift+click, passed to Explorer");
                     return false;
                 }
                 state.swallowing_up = true;
@@ -265,13 +265,13 @@ fn is_menu(point: POINT) -> bool {
 fn post(window: isize, message: u32, lparam: LPARAM) {
     let window = HWND(window as *mut std::ffi::c_void);
     if let Err(error) = unsafe { PostMessageW(Some(window), message, WPARAM(0), lparam) } {
-        log_error!("Posting {message:#x} from the mouse hook failed: {error}");
+        log_error!("chevron: PostMessageW({message:#x}) failed: {error}");
     }
 }
 
 fn run_locator(requests: Receiver<LocatorRequest>) {
     if let Err(error) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
-        log_error!("CoInitializeEx on the chevron locator thread failed: {error}");
+        log_error!("chevron: CoInitializeEx failed: {error}");
         return;
     }
     match unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) } {
@@ -280,7 +280,8 @@ fn run_locator(requests: Receiver<LocatorRequest>) {
                 automation,
                 element: None,
                 published: None,
-                problem: None,
+                status: String::new(),
+                searches: 0,
                 icon_count: 0,
                 search_delay: FIRST_SEARCH_DELAY,
             };
@@ -291,7 +292,7 @@ fn run_locator(requests: Receiver<LocatorRequest>) {
                 }
             }
         }
-        Err(error) => log_error!("Creating the UI Automation client failed: {error}"),
+        Err(error) => log_error!("chevron: CoCreateInstance(CUIAutomation) failed: {error}"),
     }
     unsafe { CoUninitialize() };
 }
@@ -300,8 +301,10 @@ struct Locator {
     automation: IUIAutomation,
     element: Option<IUIAutomationElement>,
     published: Option<RECT>,
-    /// Why the last search failed, to log it once rather than every second.
-    problem: Option<String>,
+    /// The last search's outcome, to log only changes.
+    status: String,
+    /// Searches since the chevron was last found.
+    searches: u32,
     icon_count: usize,
     /// How long to wait before searching again if the chevron isn't found.
     search_delay: Duration,
@@ -319,9 +322,12 @@ impl Candidate {
         has_chevron_glyph(&self.texts)
     }
 
-    fn describe(&self) -> windows::core::Result<String> {
-        let (name, bounds) = unsafe { (self.element.CurrentName()?, self.element.CurrentBoundingRectangle()?) };
-        Ok(format!("{:?} showing {:?} at {bounds:?}", name.to_string(), self.texts))
+    fn describe(&self) -> String {
+        let name = unsafe { self.element.CurrentName() }
+            .map_or_else(|error| format!("<{error}>"), |name| format!("{:?}", name.to_string()));
+        let bounds = unsafe { self.element.CurrentBoundingRectangle() }
+            .map_or_else(|error| format!("<{error}>"), |bounds| describe_rect(&bounds));
+        format!("{{name={name} texts={:?} rect={bounds}}}", self.texts)
     }
 }
 
@@ -385,8 +391,8 @@ impl Locator {
             return;
         }
         match bounds {
-            Some(rect) => log_info!("Chevron is at {rect:?}."),
-            None => log_info!("The chevron isn't showing; clicks go to Explorer as usual."),
+            Some(rect) => log_info!("chevron: rect={}", describe_rect(&rect)),
+            None => log_info!("chevron: rect=none"),
         }
         self.published = bounds;
         HOOK_STATE.lock().expect("the hook state lock isn't poisoned").chevron = bounds;
@@ -404,15 +410,23 @@ impl Locator {
     }
 
     fn find_chevron(&mut self) -> Option<IUIAutomationElement> {
-        let (chevron, problem) = match self.search() {
-            Ok(chevron) => (chevron, None),
-            Err(error) => (None, Some(error)),
+        self.searches += 1;
+        let (chevron, status, is_problem) = match self.search() {
+            Ok((Some(chevron), details)) => (Some(chevron), format!("found {details}"), false),
+            Ok((None, details)) => (None, format!("not_found {details}"), false),
+            Err(error) => (None, format!("not_found {error}"), true),
         };
-        if problem != self.problem {
-            if let Some(problem) = &problem {
-                log_warn!("{problem}");
+        if status != self.status {
+            let searches = self.searches;
+            if is_problem {
+                log_warn!("chevron: {status} searches={searches} retry={:?}", self.search_delay);
+            } else {
+                log_info!("chevron: {status} searches={searches}");
             }
-            self.problem = problem;
+            self.status = status;
+        }
+        if chevron.is_some() {
+            self.searches = 0;
         }
         chevron
     }
@@ -420,27 +434,24 @@ impl Locator {
     /// The chevron is told apart from the buttons that share its automation ID
     /// and class, such as the input language button, by the glyph it shows.
     /// Its name would do too, but that's translated.
-    fn search(&self) -> AppResult<Option<IUIAutomationElement>> {
-        let Some(taskbar) = tray_observer::find_explorer_tray() else { return Ok(None) };
-        let mut candidates =
-            self.find_candidates(taskbar).context("Looking for the chevron with UI Automation failed")?;
+    ///
+    /// Returns the details to log along with the chevron.
+    fn search(&self) -> AppResult<(Option<IUIAutomationElement>, String)> {
+        let Some(taskbar) = tray_observer::find_explorer_tray() else {
+            return Ok((None, "taskbar=none".to_string()));
+        };
+        let mut candidates = self.find_candidates(taskbar).context("UI Automation failed")?;
         let chevron_count = candidates.iter().filter(|candidate| candidate.is_chevron()).count();
+        let descriptions: Vec<_> = candidates.iter().map(Candidate::describe).collect();
+        let details = format!("matches={chevron_count} candidates=[{}]", descriptions.join(", "));
         if chevron_count == 1 {
             candidates.retain(Candidate::is_chevron);
-            return Ok(candidates.pop().map(|candidate| candidate.element));
+            return Ok((candidates.pop().map(|candidate| candidate.element), details));
         }
         if candidates.is_empty() {
-            return Ok(None);
+            return Ok((None, details));
         }
-        let descriptions = candidates
-            .iter()
-            .map(Candidate::describe)
-            .collect::<windows::core::Result<Vec<_>>>()
-            .context("Describing the tray buttons failed")?;
-        Err(format!(
-            "{chevron_count} of these tray buttons show the chevron's glyph, not 1; not intercepting: {}.",
-            descriptions.join("; ")
-        ))
+        Err(details)
     }
 
     /// The tray buttons with automation ID "SystemTrayIcon" and class

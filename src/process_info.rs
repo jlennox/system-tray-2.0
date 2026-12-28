@@ -27,7 +27,7 @@ pub fn executable_path(process_id: u32) -> Result<PathBuf, String> {
         QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut length)
     };
     if let Err(error) = unsafe { CloseHandle(process) } {
-        log_warn!("CloseHandle on process {process_id} failed: {error}");
+        log_warn!("process: CloseHandle({process_id}) failed: {error}");
     }
     query.map_err(|error| format!("QueryFullProcessImageNameW({process_id}) failed: {error}"))?;
     Ok(PathBuf::from(OsString::from_wide(&buffer[..length as usize])))

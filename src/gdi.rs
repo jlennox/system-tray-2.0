@@ -39,7 +39,7 @@ impl OwnedIcon {
 impl Drop for OwnedIcon {
     fn drop(&mut self) {
         if let Err(error) = unsafe { DestroyIcon(self.0) } {
-            log_warn!("DestroyIcon failed: {error}");
+            log_warn!("gdi: DestroyIcon failed: {error}");
         }
     }
 }
@@ -90,7 +90,7 @@ impl Drop for OwnedBrush {
 
 pub fn delete_object(object: HGDIOBJ) {
     if !unsafe { DeleteObject(object) }.as_bool() {
-        log_warn!("DeleteObject failed.");
+        log_warn!("gdi: DeleteObject failed");
     }
 }
 
@@ -130,7 +130,7 @@ impl MemoryCanvas {
             Ok(bitmap) => bitmap,
             Err(error) => {
                 if !unsafe { DeleteDC(dc) }.as_bool() {
-                    log_warn!("DeleteDC failed.");
+                    log_warn!("gdi: DeleteDC failed");
                 }
                 return Err(format!("CreateDIBSection failed: {error}"));
             }
@@ -163,7 +163,7 @@ impl Drop for MemoryCanvas {
             SelectObject(self.dc, self.previous);
             delete_object(self.bitmap.into());
             if !DeleteDC(self.dc).as_bool() {
-                log_warn!("DeleteDC failed.");
+                log_warn!("gdi: DeleteDC failed");
             }
         }
     }
@@ -191,7 +191,7 @@ pub fn fill_round_rect(dc: HDC, rect: &RECT, radius: i32, fill: COLORREF, border
         };
         let diameter = radius * 2;
         if !RoundRect(dc, rect.left, rect.top, rect.right + extra, rect.bottom + extra, diameter, diameter).as_bool() {
-            log_warn!("RoundRect failed.");
+            log_warn!("gdi: RoundRect failed");
         }
         SelectObject(dc, previous_pen);
         SelectObject(dc, previous_brush);
@@ -218,7 +218,7 @@ pub fn text_width(dc: HDC, text: &str, font: HFONT) -> i32 {
     unsafe {
         let previous_font = SelectObject(dc, font.into());
         if !GetTextExtentPoint32W(dc, &units, &mut size).as_bool() {
-            log_warn!("GetTextExtentPoint32W failed.");
+            log_warn!("gdi: GetTextExtentPoint32W failed");
         }
         SelectObject(dc, previous_font);
     }

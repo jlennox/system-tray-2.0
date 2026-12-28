@@ -29,11 +29,11 @@ pub fn schedule() -> AppResult<()> {
 
 unsafe extern "system" fn on_timer(_window: HWND, _message: u32, timer_id: usize, _time: u32) {
     if let Err(error) = unsafe { KillTimer(None, timer_id) } {
-        log_warn!("KillTimer failed: {error}");
+        log_warn!("snapshot: KillTimer failed: {error}");
     }
     match write_snapshot() {
-        Ok(()) => log_info!("Snapshot written."),
-        Err(error) => log_error!("Snapshot failed: {error}"),
+        Ok(()) => log_info!("snapshot: written"),
+        Err(error) => log_error!("snapshot: failed: {error}"),
     }
     unsafe { PostQuitMessage(0) };
 }

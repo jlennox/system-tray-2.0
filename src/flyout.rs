@@ -56,8 +56,8 @@ use crate::settings::{self, OpenPosition, SortColumn, SortSetting, ThemeSetting}
 use crate::startup;
 use crate::theme::{self, Palette};
 use crate::win::{
-    AppResult, Context, cursor_position, high_word, low_word, module_instance, monitor_dpi, point_from_packed,
-    rect_contains, scale, show_error, utf16, wide, window_text,
+    AppResult, Context, cursor_position, describe_point, describe_rect, high_word, low_word, module_instance,
+    monitor_dpi, point_from_packed, rect_contains, scale, show_error, utf16, wide, window_text,
 };
 
 const CLASS_NAME: PCWSTR = w!("SystemTray2.Flyout");
@@ -701,7 +701,7 @@ impl Flyout {
 
     pub fn toggle_at(&self, anchor: POINT, position: OpenPosition) {
         if self.is_visible() {
-            self.hide("it was asked to open again");
+            self.hide("toggled");
         } else {
             self.show_at(anchor, position);
         }
@@ -725,12 +725,12 @@ impl Flyout {
         let monitor = unsafe { MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST) };
         let mut monitor_info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !unsafe { GetMonitorInfoW(monitor, &mut monitor_info) }.as_bool() {
-            log_error!("GetMonitorInfoW failed; not showing the list.");
+            log_error!("flyout: not shown, GetMonitorInfoW failed");
             return;
         }
         let work = monitor_info.rcWork;
         if let Err(error) = self.ensure_resources(monitor_dpi(monitor), false) {
-            log_error!("{error}");
+            log_error!("flyout: {error}");
             show_error(&error);
             return;
         }
@@ -764,7 +764,7 @@ impl Flyout {
                 edit_rect.bottom - edit_rect.top,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             ) {
-                log_error!("Positioning the filter box failed: {error}");
+                log_error!("flyout: SetWindowPos(filter) failed: {error}");
             }
             if let Err(error) = SetWindowPos(
                 window,
@@ -775,18 +775,15 @@ impl Flyout {
                 bounds.bottom - bounds.top,
                 SWP_SHOWWINDOW,
             ) {
-                log_error!("Showing the list failed: {error}");
+                log_error!("flyout: SetWindowPos(show) failed: {error}");
             }
             let _ = InvalidateRect(Some(window), None, false);
-            if !SetForegroundWindow(window).as_bool() {
-                log_info!(
-                    "Windows didn't let the list take focus; it closes on the next click outside it, and typing works \
-                     once it's clicked."
-                );
-            }
+            // Windows may refuse. The list then closes on the next click outside
+            // it, and typing works once it's clicked.
+            let _ = SetForegroundWindow(window);
         }
         if unsafe { SetTimer(Some(window), PRUNE_TIMER_ID, PRUNE_INTERVAL_MILLISECONDS, None) } == 0 {
-            log_error!("SetTimer for removing dead icons failed: {}", Error::from_thread());
+            log_error!("flyout: SetTimer(prune) failed: {}", Error::from_thread());
         }
         self.focus_filter();
         chevron::set_flyout_bounds(Some(bounds));
@@ -794,7 +791,12 @@ impl Flyout {
         let row_count = self.state.borrow().rows.len();
         let foreground = unsafe { GetForegroundWindow() } == window;
         log_info!(
-            "List shown at {bounds:?} ({position:?}, anchor {anchor:?}) with {row_count} rows; foreground: {foreground}."
+            "flyout: shown rect={} position={position:?} anchor={} work_area={} dpi={} rows={row_count} \
+             foreground={foreground}",
+            describe_rect(&bounds),
+            describe_point(anchor),
+            describe_rect(&work),
+            monitor_dpi(monitor)
         );
     }
 
@@ -809,15 +811,15 @@ impl Flyout {
             state.reset_interaction();
         }
         chevron::set_flyout_bounds(None);
-        log_info!("List hidden: {reason}.");
+        log_info!("flyout: hidden reason={reason}");
         unsafe {
             if let Err(error) = KillTimer(Some(window), PRUNE_TIMER_ID) {
-                log_warn!("Stopping the dead icon timer failed: {error}");
+                log_warn!("flyout: KillTimer(prune) failed: {error}");
             }
             if GetCapture() == window
                 && let Err(error) = ReleaseCapture()
             {
-                log_warn!("ReleaseCapture failed: {error}");
+                log_warn!("flyout: ReleaseCapture failed: {error}");
             }
             SendMessageW(self.tooltip.get(), TTM_POP, None, None);
             let _ = ShowWindow(window, SW_HIDE);
@@ -843,7 +845,7 @@ impl Flyout {
         let dpi = self.state.borrow().resources.as_ref().map(|resources| resources.dpi);
         let Some(dpi) = dpi else { return };
         if let Err(error) = self.ensure_resources(dpi, true) {
-            log_error!("{error}");
+            log_error!("flyout: {error}");
         }
         self.invalidate();
     }
@@ -869,7 +871,7 @@ impl Flyout {
             paint(&state, &store, sort, canvas.dc());
         }
         if !unsafe { GdiFlush() }.as_bool() {
-            log_warn!("GdiFlush failed.");
+            log_warn!("flyout: GdiFlush failed");
         }
         Ok(canvas)
     }
@@ -905,7 +907,7 @@ impl Flyout {
                 (&raw const dark).cast::<c_void>(),
                 size_of::<BOOL>() as u32,
             ) {
-                log_warn!("Setting the list's dark mode border failed: {error}");
+                log_warn!("flyout: DwmSetWindowAttribute(dark mode) failed: {error}");
             }
         }
         // The edit control used the old font until WM_SETFONT above.
@@ -976,7 +978,7 @@ impl Flyout {
         self.ignore_filter_change.set(true);
         let text = wide(text);
         if let Err(error) = unsafe { SetWindowTextW(self.edit.get(), PCWSTR(text.as_ptr())) } {
-            log_warn!("Clearing the filter failed: {error}");
+            log_warn!("flyout: SetWindowTextW(filter) failed: {error}");
         }
         self.ignore_filter_change.set(false);
     }
@@ -998,7 +1000,7 @@ impl Flyout {
             unsafe { BitBlt(dc, 0, 0, width, height, Some(canvas.dc()), 0, 0, SRCCOPY) }.context("BitBlt")
         })();
         if let Err(error) = result {
-            log_error!("Painting the list failed: {error}");
+            log_error!("flyout: paint failed: {error}");
         }
         unsafe {
             let _ = EndPaint(window, &paint_struct);
@@ -1012,9 +1014,10 @@ impl Flyout {
         app().controller.on_flyout_dismissed();
         let under = unsafe { WindowFromPoint(point) };
         let reason = format!(
-            "a mouse button was pressed outside it at {point:?} on {} (list at {:?})",
+            "outside_click point={} on={} rect={}",
+            describe_point(point),
             describe_window(under),
-            window_rect(self.window.get())
+            describe_rect(&window_rect(self.window.get()))
         );
         self.hide(&reason);
     }
@@ -1033,11 +1036,11 @@ impl Flyout {
                 .into_iter()
                 .any(|window| !window.is_invalid() && process_info::process_id_of_window(window) == process_id)
         {
-            log_info!("Staying open: {} took focus to show its icon's menu.", describe_window(foreground));
+            log_info!("flyout: kept open reason=icon_menu focus={}", describe_window(foreground));
             return;
         }
         app().controller.on_flyout_dismissed();
-        let reason = format!("it lost focus to {} (foreground: {})", describe_window(activated), describe_window(foreground));
+        let reason = format!("focus_lost to={} foreground={}", describe_window(activated), describe_window(foreground));
         self.hide(&reason);
     }
 
@@ -1049,7 +1052,7 @@ impl Flyout {
             let _ = SetFocus(Some(edit));
         }
         if unsafe { GetFocus() } != edit && self.window.get() == unsafe { GetForegroundWindow() } {
-            log_warn!("Focusing the filter box failed.");
+            log_warn!("flyout: SetFocus(filter) failed");
         }
     }
 
@@ -1090,7 +1093,7 @@ impl Flyout {
             VK_RETURN => self.activate_highlighted(IconEvent::KeySelect),
             VK_ESCAPE => {
                 if !self.cancel_drag() {
-                    self.hide("Escape was pressed");
+                    self.hide("escape");
                 }
             }
             _ => return false,
@@ -1135,7 +1138,7 @@ impl Flyout {
     fn send_icon_event(&self, key: IconKey, event: IconEvent, anchor: POINT) {
         let target = app().store.borrow().find(key).map(|record| record.target());
         let Some(target) = target else {
-            log_warn!("Ignoring {event:?}: the icon {key:?} is gone.");
+            log_warn!("icon: {event:?} dropped reason=icon_gone {key}");
             return;
         };
         // Chromium-based apps (Discord, for one) show their menu on the button down.
@@ -1158,7 +1161,7 @@ impl Flyout {
         if cancelled {
             unsafe {
                 if let Err(error) = ReleaseCapture() {
-                    log_warn!("ReleaseCapture failed: {error}");
+                    log_warn!("flyout: ReleaseCapture failed: {error}");
                 }
             }
             self.invalidate();
@@ -1181,7 +1184,7 @@ impl Flyout {
                 };
                 match unsafe { TrackMouseEvent(&mut track) } {
                     Ok(()) => state.tracking_mouse = true,
-                    Err(error) => log_warn!("TrackMouseEvent failed: {error}"),
+                    Err(error) => log_warn!("flyout: TrackMouseEvent failed: {error}"),
                 }
             }
             let dragging = match state.press.as_mut() {
@@ -1322,7 +1325,7 @@ impl Flyout {
         if unsafe { GetCapture() } == self.window.get()
             && let Err(error) = unsafe { ReleaseCapture() }
         {
-            log_warn!("ReleaseCapture failed: {error}");
+            log_warn!("flyout: ReleaseCapture failed: {error}");
         }
         let Some(press) = press else { return };
         let released_on = self.state.borrow().row_key(hit);
@@ -1417,7 +1420,7 @@ impl Flyout {
                 SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
             )
         } {
-            log_warn!("Reading the wheel scroll setting failed: {error}");
+            log_warn!("flyout: SystemParametersInfoW(wheel lines) failed: {error}");
         }
         let cursor = self.cursor_in_client();
         {
@@ -1475,7 +1478,7 @@ impl Flyout {
                 _ => return,
             }
         };
-        log_info!("{exe_key}: {setting} = {value}.");
+        log_info!("settings: program={exe_key} {setting}={value}");
         self.after_settings_change();
         self.resize_to_content();
     }
@@ -1517,35 +1520,35 @@ impl Flyout {
         match command {
             0 => {}
             MENU_HOTKEY => {
-                self.hide("the hotkey dialog opened");
+                self.hide("hotkey_dialog");
                 app().hotkey_dialog.open();
             }
             MENU_START_WITH_WINDOWS => startup::toggle(),
             MENU_EXIT => {
-                self.hide("the app is exiting");
+                self.hide("exit");
                 unsafe { PostQuitMessage(0) };
             }
             MENU_BORDER_CONTRAST => {
                 let enabled = !higher_border_contrast;
                 app().settings.borrow_mut().higher_border_contrast = enabled;
-                log_info!("Higher border contrast: {enabled}.");
+                log_info!("settings: higher_border_contrast={enabled}");
                 save_settings();
                 if let Err(error) = self.apply_border_color() {
-                    log_error!("{error}");
+                    log_error!("flyout: {error}");
                     show_error(&error);
                 }
             }
             _ if (MENU_THEME_FIRST..MENU_THEME_FIRST + THEME_ITEMS.len()).contains(&command) => {
                 let chosen = THEME_ITEMS[command - MENU_THEME_FIRST].0;
                 app().settings.borrow_mut().theme = chosen;
-                log_info!("Theme: {chosen:?}.");
+                log_info!("settings: theme={chosen:?}");
                 save_settings();
                 self.on_theme_changed();
             }
             _ if (MENU_POSITION_FIRST..MENU_POSITION_FIRST + POSITION_ITEMS.len()).contains(&command) => {
                 let chosen = POSITION_ITEMS[command - MENU_POSITION_FIRST].0;
                 app().settings.borrow_mut().open_position = chosen;
-                log_info!("Open position: {chosen:?}.");
+                log_info!("settings: open_position={chosen:?}");
                 save_settings();
             }
             _ => panic!("Unexpected settings menu command {command}."),
@@ -1564,7 +1567,7 @@ impl Flyout {
         let menu = match unsafe { CreatePopupMenu() } {
             Ok(menu) => menu,
             Err(error) => {
-                log_error!("CreatePopupMenu failed: {error}");
+                log_error!("flyout: CreatePopupMenu failed: {error}");
                 return 0;
             }
         };
@@ -1583,13 +1586,13 @@ impl Flyout {
                 TrackPopupMenuEx(menu, flags.0, bottom_right.x, bottom_right.y, window, Some(&parameters)).0 as usize
             },
             Err(error) => {
-                log_error!("Building the {owner:?} menu failed: {error}");
+                log_error!("flyout: AppendMenuW({owner:?} menu) failed: {error}");
                 0
             }
         };
         // Destroying a menu destroys its submenus too.
         if let Err(error) = unsafe { DestroyMenu(menu) } {
-            log_warn!("DestroyMenu failed: {error}");
+            log_warn!("flyout: DestroyMenu failed: {error}");
         }
         if self.is_visible() {
             chevron::set_flyout_bounds(Some(window_rect(window)));
@@ -1637,7 +1640,7 @@ impl Flyout {
         let flags = SWP_NOZORDER | SWP_NOACTIVATE;
         let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
         if let Err(error) = unsafe { SetWindowPos(self.window.get(), None, bounds.left, bounds.top, width, height, flags) } {
-            log_error!("Resizing the list failed: {error}");
+            log_error!("flyout: SetWindowPos(resize) failed: {error}");
         }
         chevron::set_flyout_bounds(Some(bounds));
         self.refresh_hover();
@@ -1707,7 +1710,7 @@ fn beyond_drag_threshold(start: POINT, point: POINT) -> bool {
 /// "Class (program.exe)", for logging which window took focus.
 fn describe_window(window: HWND) -> String {
     if window.is_invalid() {
-        return "no window".to_string();
+        return "none".to_string();
     }
     let mut class_name = [0u16; 256];
     let length = unsafe { GetClassNameW(window, &mut class_name) };
@@ -1715,13 +1718,13 @@ fn describe_window(window: HWND) -> String {
     let program = process_info::executable_path(process_info::process_id_of_window(window))
         .map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
         .unwrap_or_else(|error| format!("<{error}>"));
-    format!("{class_name} ({program})")
+    format!("{program}/{class_name}")
 }
 
 fn window_rect(window: HWND) -> RECT {
     let mut rect = RECT::default();
     if let Err(error) = unsafe { GetWindowRect(window, &mut rect) } {
-        log_warn!("GetWindowRect failed: {error}");
+        log_warn!("flyout: GetWindowRect failed: {error}");
     }
     rect
 }
@@ -1922,7 +1925,7 @@ fn paint_rows(state: &FlyoutState, store: &IconStore, resources: &Resources, lay
             if let Err(error) = unsafe {
                 DrawIconEx(dc, cell.left, cell.top, icon.handle(), metrics.icon_size, metrics.icon_size, 0, None, DI_NORMAL)
             } {
-                log_warn!("Drawing the icon for {:?} failed: {error}", row.source.key);
+                log_warn!("flyout: DrawIconEx failed: {error} {}", row.source.key);
             }
         }
 

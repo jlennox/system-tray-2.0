@@ -72,19 +72,23 @@ pub fn message_parameters(notification: u32, id: u32, version: u32, anchor: POIN
 pub fn send(target: &IconTarget, event: IconEvent, anchor: POINT) {
     if target.callback_message == 0 {
         if event != IconEvent::MouseMove {
-            log_warn!("Ignoring {event:?}: the icon never registered a callback message.");
+            log_warn!("icon: {event:?} dropped reason=no_callback window={:?} id={}", target.window, target.id);
         }
         return;
     }
     if event != IconEvent::MouseMove
         && let Err(error) = unsafe { AllowSetForegroundWindow(target.process_id) }
     {
-        log_warn!("AllowSetForegroundWindow({}) failed: {error}", target.process_id);
+        log_warn!("icon: AllowSetForegroundWindow({}) failed: {error}", target.process_id);
     }
     for notification in notifications(event, target.version) {
         let (wparam, lparam) = message_parameters(notification, target.id, target.version, anchor);
         if let Err(error) = unsafe { SendNotifyMessageW(target.window, target.callback_message, wparam, lparam) } {
-            log_warn!("Sending {event:?} ({notification:#x}) to the icon's window failed: {error}");
+            log_warn!(
+                "icon: SendNotifyMessageW({event:?}, {notification:#x}) failed: {error} window={:?} id={}",
+                target.window,
+                target.id
+            );
         }
     }
 }

@@ -5,6 +5,7 @@ use std::ffi::c_void;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowTextLengthW, GetWindowTextW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
@@ -85,6 +86,50 @@ pub fn rect_contains(rect: &RECT, point: POINT) -> bool {
     point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
 }
 
+/// "left,top,right,bottom", for the log.
+pub fn describe_rect(rect: &RECT) -> String {
+    format!("{},{},{},{}", rect.left, rect.top, rect.right, rect.bottom)
+}
+
+/// "x,y", for the log.
+pub fn describe_point(point: POINT) -> String {
+    format!("{},{}", point.x, point.y)
+}
+
+/// Windows' build and revision, such as "26100.4351".
+pub fn windows_build() -> AppResult<String> {
+    let key = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+    let mut build = [0u16; 16];
+    let mut build_size = size_of_val(&build) as u32;
+    let mut revision = 0u32;
+    let mut revision_size = size_of::<u32>() as u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key,
+            w!("CurrentBuildNumber"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(build.as_mut_ptr().cast::<c_void>()),
+            Some(&mut build_size),
+        )
+        .ok()
+        .context("RegGetValueW(CurrentBuildNumber)")?;
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key,
+            w!("UBR"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut revision).cast::<c_void>()),
+            Some(&mut revision_size),
+        )
+        .ok()
+        .context("RegGetValueW(UBR)")?;
+    }
+    Ok(format!("{}.{revision}", string_from_wide(&build)))
+}
+
 pub fn cursor_position() -> POINT {
     let mut point = POINT::default();
     if let Err(error) = unsafe { GetCursorPos(&mut point) } {
@@ -110,7 +155,7 @@ pub fn window_text(window: HWND) -> String {
 pub fn monitor_dpi(monitor: HMONITOR) -> u32 {
     let (mut x, mut y) = (96u32, 96u32);
     if let Err(error) = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) } {
-        log_warn!("GetDpiForMonitor failed ({error}); assuming 96 DPI.");
+        log_warn!("GetDpiForMonitor failed: {error} default=96");
         return 96;
     }
     x

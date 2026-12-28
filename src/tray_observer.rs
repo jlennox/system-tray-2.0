@@ -132,8 +132,8 @@ impl TrayObserver {
             SendNotifyMessageW(HWND_BROADCAST, self.taskbar_created_message.get(), WPARAM(0), LPARAM(0))
         };
         match result {
-            Ok(()) => log_info!("Broadcast TaskbarCreated."),
-            Err(error) => log_error!("Broadcasting TaskbarCreated failed: {error}"),
+            Ok(()) => log_info!("tray: TaskbarCreated broadcast"),
+            Err(error) => log_error!("tray: SendNotifyMessageW(TaskbarCreated) failed: {error}"),
         }
     }
 
@@ -146,10 +146,10 @@ impl TrayObserver {
         self.stop_listener();
         SHARED.observer_window.store(0, Ordering::Release);
         if let Err(error) = unsafe { DestroyWindow(window) } {
-            log_warn!("Destroying the tray observer window failed: {error}");
+            log_warn!("tray: DestroyWindow(observer) failed: {error}");
         }
         self.window.set(HWND::default());
-        log_info!("Stopped watching Explorer's taskbar.");
+        log_info!("tray: stopped");
     }
 
     /// Explorer's live Shell_TrayWnd.
@@ -211,11 +211,11 @@ impl TrayObserver {
     fn stop_listener(&self) {
         let Some(listener) = self.listener.borrow_mut().take() else { return };
         if let Err(error) = unsafe { PostThreadMessageW(listener.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) } {
-            log_error!("Asking the tray hook listener thread to stop failed: {error}");
+            log_error!("tray: PostThreadMessageW(listener, WM_QUIT) failed: {error}");
             return;
         }
         if listener.thread.join().is_err() {
-            log_error!("The tray hook listener thread panicked.");
+            log_error!("tray: listener thread panicked");
         }
     }
 
@@ -236,7 +236,7 @@ impl TrayObserver {
             self.unhook();
             return Err(error);
         }
-        log_info!("Watching Shell_NotifyIcon calls to Explorer's taskbar {taskbar:?} (thread {thread_id}).");
+        log_info!("tray: hooked taskbar={taskbar:?} thread={thread_id}");
         Ok(())
     }
 
@@ -244,7 +244,7 @@ impl TrayObserver {
         self.hooked_taskbar.set(HWND::default());
         let Some(hook) = self.hook.take() else { return };
         if let Err(error) = unsafe { UnhookWindowsHookEx(hook) } {
-            log_warn!("Removing the tray hook failed: {error}");
+            log_warn!("tray: UnhookWindowsHookEx failed: {error}");
         }
     }
 
@@ -258,7 +258,7 @@ impl TrayObserver {
         if self.is_watching_current_taskbar() {
             return;
         }
-        log_info!("Explorer broadcast TaskbarCreated for a new taskbar; it restarted.");
+        log_info!("tray: Explorer restarted, rehooking");
         self.rehook_attempts_left.set(REHOOK_ATTEMPTS);
         self.rehook();
     }
@@ -277,21 +277,20 @@ impl TrayObserver {
         };
         let attempts_left = self.rehook_attempts_left.get();
         if attempts_left == 0 {
-            let message = format!("Couldn't watch Explorer's new taskbar, so the list won't update: {error}");
-            log_error!("{message}");
-            show_error(&message);
+            log_error!("tray: rehook failed: {error} attempts_left=0");
+            show_error(&format!("Couldn't watch Explorer's new taskbar, so the list won't update: {error}"));
             return;
         }
         self.rehook_attempts_left.set(attempts_left - 1);
-        log_warn!("Explorer's new taskbar isn't ready to watch yet ({error}); retrying.");
+        log_warn!("tray: rehook failed: {error} attempts_left={attempts_left}");
         if unsafe { SetTimer(Some(self.window.get()), REHOOK_TIMER_ID, REHOOK_INTERVAL_MILLISECONDS, None) } == 0 {
-            log_error!("SetTimer for hooking Explorer's new taskbar failed: {}", Error::from_thread());
+            log_error!("tray: SetTimer(rehook) failed: {}", Error::from_thread());
         }
     }
 
     fn on_rehook_timer(&self) {
         if let Err(error) = unsafe { KillTimer(Some(self.window.get()), REHOOK_TIMER_ID) } {
-            log_warn!("KillTimer failed: {error}");
+            log_warn!("tray: KillTimer(rehook) failed: {error}");
         }
         // A later TaskbarCreated may have hooked the new taskbar already.
         if self.is_watching_current_taskbar() {
@@ -315,14 +314,14 @@ impl TrayObserver {
     fn apply_report(&self, report: Report) -> bool {
         let window = HWND(report.window as *mut c_void);
         if window != self.hooked_taskbar.get() {
-            log_info!("Ignoring a Shell_NotifyIcon report for {window:?}, which isn't the taskbar being watched.");
+            log_info!("tray: report ignored taskbar={window:?} hooked={:?}", self.hooked_taskbar.get());
             return false;
         }
         let message = report.tray_data.message;
         if message == NOTIFY_ADD && report.header.explorer_result == 0 {
             let icon_data = &report.tray_data.icon_data;
             log_info!(
-                "Explorer refused an add for window {:#x} ID {}; passing it on as a modify.",
+                "tray: add refused by Explorer, resending as modify window={:#x} id={}",
                 icon_data.window,
                 icon_data.id
             );
@@ -363,7 +362,7 @@ fn resend_as_modify(taskbar: HWND, header: ReportHeader, mut payload: Vec<u8>, i
         )
     };
     if status.0 == 0 {
-        log_warn!("Passing a refused add on to Explorer as a modify failed or timed out: {}", Error::from_thread());
+        log_warn!("tray: SendMessageTimeoutW(resend as modify) failed: {}", Error::from_thread());
     }
 }
 
@@ -432,7 +431,7 @@ fn run_listener(ready: Sender<AppResult<u32>>) {
         match unsafe { GetMessageW(&mut message, None, 0, 0) }.0 {
             0 => break,
             -1 => {
-                log_error!("GetMessageW on the tray hook listener thread failed: {}", Error::from_thread());
+                log_error!("tray: GetMessageW(listener) failed: {}", Error::from_thread());
                 break;
             }
             _ => unsafe {
@@ -441,13 +440,13 @@ fn run_listener(ready: Sender<AppResult<u32>>) {
         }
     }
     if let Err(error) = unsafe { DestroyWindow(window) } {
-        log_warn!("Destroying the tray hook listener window failed: {error}");
+        log_warn!("tray: DestroyWindow(listener) failed: {error}");
     }
 }
 
 fn send_ready(ready: &Sender<AppResult<u32>>, result: AppResult<u32>) {
     if ready.send(result).is_err() {
-        log_error!("Nobody was waiting for the tray hook listener thread.");
+        log_error!("tray: listener thread ready, receiver gone");
     }
 }
 
@@ -498,7 +497,7 @@ unsafe extern "system" fn listener_procedure(window: HWND, message: u32, wparam:
         REPORT_DATA_KIND => queue_report(wparam.0 as isize, bytes),
         PONG_DATA_KIND => record_pong(),
         other => {
-            log_warn!("The tray hook listener ignored copy data of kind {other:#x}.");
+            log_warn!("tray: copy data ignored kind={other:#x}");
             return LRESULT(0);
         }
     }
@@ -511,14 +510,14 @@ fn queue_report(window: isize, bytes: &[u8]) {
     let (header, payload) = match decode_report(bytes) {
         Ok(decoded) => decoded,
         Err(error) => {
-            log_error!("Ignoring an unreadable report from the tray hook: {error}");
+            log_error!("tray: unreadable hook report: {error}");
             return;
         }
     };
     let tray_data = match tray_protocol::parse_bytes(payload) {
         Ok(tray_data) => tray_data,
         Err(error) => {
-            log_error!("Ignoring an unreadable Shell_NotifyIcon payload: {error}");
+            log_error!("tray: unreadable Shell_NotifyIcon payload: {error}");
             return;
         }
     };
@@ -534,7 +533,7 @@ fn queue_report(window: isize, bytes: &[u8]) {
     }
     let observer = HWND(SHARED.observer_window.load(Ordering::Acquire) as *mut c_void);
     if let Err(error) = unsafe { PostMessageW(Some(observer), REPORTS_AVAILABLE_MESSAGE, WPARAM(0), LPARAM(0)) } {
-        log_error!("Waking the UI thread for tray reports failed: {error}");
+        log_error!("tray: PostMessageW(reports available) failed: {error}");
     }
 }
 

@@ -43,7 +43,7 @@ impl HookLibrary {
                 unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT,
             >(address)
         };
-        log_info!("Loaded {}.", path.display());
+        log_info!("hook: loaded path=\"{}\"", path.display());
         Ok(Self { instance: HINSTANCE::from(module), procedure: Some(procedure) })
     }
 }
@@ -77,7 +77,7 @@ fn remove_other_copies(directory: &Path, keep: &Path) {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) => {
-            log_warn!("Couldn't list {} to remove old hook copies: {error}", directory.display());
+            log_warn!("hook: read_dir failed: {error} path=\"{}\"", directory.display());
             return;
         }
     };
@@ -85,7 +85,7 @@ fn remove_other_copies(directory: &Path, keep: &Path) {
         let path = match entry {
             Ok(entry) => entry.path(),
             Err(error) => {
-                log_warn!("Couldn't read an entry of {}: {error}", directory.display());
+                log_warn!("hook: read_dir entry failed: {error} path=\"{}\"", directory.display());
                 continue;
             }
         };
@@ -94,8 +94,8 @@ fn remove_other_copies(directory: &Path, keep: &Path) {
             continue;
         }
         match fs::remove_file(&path) {
-            Ok(()) => log_info!("Removed the old hook copy {name}."),
-            Err(error) => log_info!("Keeping the old hook copy {name} for now: {error}"),
+            Ok(()) => log_info!("hook: old copy removed file={name}"),
+            Err(error) => log_info!("hook: old copy kept file={name} error={error}"),
         }
     }
 }

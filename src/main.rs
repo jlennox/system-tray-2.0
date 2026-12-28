@@ -60,11 +60,11 @@ fn main() {
         fail(&error);
     }
     drop(single_instance);
-    log_info!("Exited normally.");
+    log_info!("exit: ok");
 }
 
 fn fail(message: &str) -> ! {
-    log_error!("{message}");
+    log_error!("exit: fatal {message}");
     win::show_error(message);
     std::process::exit(1);
 }

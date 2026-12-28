@@ -31,7 +31,7 @@ pub fn register(window: HWND, hotkey: Hotkey) -> AppResult<()> {
 
 pub fn unregister(window: HWND) {
     if let Err(error) = unsafe { UnregisterHotKey(Some(window), HOTKEY_ID) } {
-        log_warn!("UnregisterHotKey failed: {error}");
+        log_warn!("hotkey: UnregisterHotKey failed: {error}");
     }
 }
 

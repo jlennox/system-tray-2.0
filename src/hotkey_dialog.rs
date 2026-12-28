@@ -114,7 +114,7 @@ impl HotkeyDialog {
             return;
         }
         if let Err(error) = self.create() {
-            log_error!("{error}");
+            log_error!("hotkey_dialog: {error}");
             show_error(&error);
         }
     }
@@ -256,11 +256,11 @@ impl HotkeyDialog {
             SetWindowPos(window, None, x, y, width, height, SWP_NOZORDER).context("Placing the hotkey dialog")?;
             let _ = ShowWindow(window, SW_SHOW);
             if !SetForegroundWindow(window).as_bool() {
-                log_warn!("Windows didn't let the hotkey dialog take focus.");
+                log_warn!("hotkey_dialog: SetForegroundWindow failed");
             }
             let _ = SetFocus(Some(controls.key_box));
         }
-        log_info!("Hotkey dialog opened.");
+        log_info!("hotkey_dialog: opened");
         Ok(())
     }
 
@@ -291,7 +291,7 @@ impl HotkeyDialog {
                 SetWindowPos(control, None, left, top, control_width, control_height, SWP_NOZORDER | SWP_NOACTIVATE)
             };
             if let Err(error) = moved {
-                log_warn!("Placing a hotkey dialog control failed: {error}");
+                log_warn!("hotkey_dialog: SetWindowPos(control) failed: {error}");
             }
         };
         let mut top = margin;
@@ -347,10 +347,10 @@ impl HotkeyDialog {
         };
         unsafe {
             if let Err(error) = SetWindowTextW(controls.key_box, &HSTRING::from(key_text)) {
-                log_warn!("Setting the hotkey box's text failed: {error}");
+                log_warn!("hotkey_dialog: SetWindowTextW(key box) failed: {error}");
             }
             if let Err(error) = SetWindowTextW(controls.description, &HSTRING::from(description)) {
-                log_warn!("Setting the hotkey description failed: {error}");
+                log_warn!("hotkey_dialog: SetWindowTextW(description) failed: {error}");
             }
             let _ = EnableWindow(controls.set, chosen.is_some());
         }
@@ -380,7 +380,7 @@ impl HotkeyDialog {
         };
         let Some(chosen) = chosen else { return };
         if let Err(error) = app().controller.set_hotkey(Some(chosen)) {
-            log_error!("{error}");
+            log_error!("hotkey_dialog: {error}");
             unsafe {
                 MessageBoxW(Some(self.window.get()), &HSTRING::from(error), w!("Global hotkey"), MB_OK | MB_ICONWARNING);
             }
@@ -393,7 +393,7 @@ impl HotkeyDialog {
 
     fn on_remove(&self) {
         if let Err(error) = app().controller.set_hotkey(None) {
-            log_error!("{error}");
+            log_error!("hotkey_dialog: {error}");
             show_error(&error);
             return;
         }
@@ -408,7 +408,7 @@ impl HotkeyDialog {
             return;
         }
         if let Err(error) = unsafe { DestroyWindow(window) } {
-            log_warn!("Destroying the hotkey dialog failed: {error}");
+            log_warn!("hotkey_dialog: DestroyWindow failed: {error}");
         }
     }
 
@@ -416,7 +416,7 @@ impl HotkeyDialog {
         self.window.set(HWND::default());
         // Dropped after the controls are gone, so none still uses the font.
         self.state.borrow_mut().take();
-        log_info!("Hotkey dialog closed.");
+        log_info!("hotkey_dialog: closed");
         restore_saved_hotkey();
     }
 
@@ -424,7 +424,7 @@ impl HotkeyDialog {
         let new_font = match create_font(dpi) {
             Ok(font) => font,
             Err(error) => {
-                log_error!("{error}");
+                log_error!("hotkey_dialog: {error}");
                 return;
             }
         };
@@ -439,7 +439,7 @@ impl HotkeyDialog {
         if let Err(error) = unsafe {
             SetWindowPos(self.window.get(), None, suggested.left, suggested.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE)
         } {
-            log_warn!("Resizing the hotkey dialog for a new DPI failed: {error}");
+            log_warn!("hotkey_dialog: SetWindowPos(dpi={dpi}) failed: {error}");
         }
     }
 
@@ -460,7 +460,7 @@ fn restore_saved_hotkey() {
     if app().controller.registered_hotkey() != saved
         && let Err(error) = app().controller.set_hotkey(saved)
     {
-        log_error!("{error}");
+        log_error!("hotkey_dialog: {error}");
         show_error(&error);
     }
 }
@@ -578,7 +578,7 @@ unsafe extern "system" fn key_box_procedure(
         WM_SETFOCUS => {
             let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
             if let Err(error) = unsafe { HideCaret(Some(window)) } {
-                log_warn!("HideCaret failed: {error}");
+                log_warn!("hotkey_dialog: HideCaret failed: {error}");
             }
             result
         }

@@ -35,9 +35,6 @@ pub fn icons_outside_overflow(icons: &[(IconKey, NOTIFYICONIDENTIFIER)]) -> Hash
         bottom: chevron.bottom + CHEVRON_TOLERANCE,
     });
     let taskbar = taskbar_rect();
-    if chevron.is_none() {
-        log_info!("The chevron isn't located, so icons on the taskbar are listed too.");
-    }
     let mut outside = HashSet::new();
     let (mut on_taskbar, mut not_displayed) = (0, 0);
     for (key, identifier) in icons {
@@ -59,8 +56,9 @@ pub fn icons_outside_overflow(icons: &[(IconKey, NOTIFYICONIDENTIFIER)]) -> Hash
         }
     }
     log_info!(
-        "{} icon(s) in the overflow, {on_taskbar} on the taskbar, {not_displayed} not displayed by Explorer.",
-        icons.len() - outside.len()
+        "overflow: listed={} on_taskbar={on_taskbar} not_displayed={not_displayed} chevron_located={}",
+        icons.len() - outside.len(),
+        chevron.is_some()
     );
     outside
 }
@@ -71,7 +69,7 @@ fn taskbar_rect() -> Option<RECT> {
     match unsafe { GetWindowRect(taskbar, &mut rect) } {
         Ok(()) => Some(rect),
         Err(error) => {
-            log_warn!("GetWindowRect on the taskbar failed: {error}");
+            log_warn!("overflow: GetWindowRect(taskbar) failed: {error}");
             None
         }
     }

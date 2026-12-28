@@ -1,6 +1,7 @@
 //! Every notification icon we've seen go past, rebuilt from the
 //! `Shell_NotifyIcon` calls the tray observer reports.
 
+use std::fmt;
 use std::path::PathBuf;
 
 use windows::Win32::Foundation::HWND;
@@ -31,6 +32,15 @@ impl IconKey {
             Self::Guid(data.guid_item.to_u128())
         } else {
             Self::WindowAndId { window: handle_from_u32(data.window) as isize, id: data.id }
+        }
+    }
+}
+
+impl fmt::Display for IconKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Guid(guid) => write!(formatter, "guid={:?}", GUID::from_u128(*guid)),
+            Self::WindowAndId { window, id } => write!(formatter, "window={window:#x} id={id}"),
         }
     }
 }
@@ -93,10 +103,13 @@ impl TrayIconRecord {
 
     pub fn describe(&self) -> String {
         let program = match &self.executable {
-            Ok(path) => path.display().to_string(),
+            Ok(path) => format!("\"{}\"", path.display()),
             Err(error) => format!("<{error}>"),
         };
-        format!("{program} {:?} tooltip={:?}", self.key, self.tooltip)
+        format!(
+            "{} process={} exe={program} callback={:#x} version={} hidden={} tooltip={:?}",
+            self.key, self.process_id, self.callback_message, self.version, self.hidden, self.tooltip
+        )
     }
 
     fn update(&mut self, data: &NotifyIconData32, icon: Option<OwnedIcon>) {
@@ -132,7 +145,7 @@ pub fn copy_icon(handle: u32) -> Option<OwnedIcon> {
     match OwnedIcon::copy_of(icon) {
         Ok(copy) => Some(copy),
         Err(error) => {
-            log_warn!("Couldn't copy an icon image: {error}");
+            log_warn!("icon: image copy failed: {error}");
             None
         }
     }
@@ -168,7 +181,7 @@ impl IconStore {
                     None => self.take_sequence(),
                 };
                 let record = self.insert(key, sequence, data, icon);
-                log_info!("Icon added: {}", record.describe());
+                log_info!("icon: added {}", record.describe());
                 true
             }
             NOTIFY_MODIFY => {
@@ -179,7 +192,7 @@ impl IconStore {
                         // added it before Explorer's taskbar was hooked). Track it from here.
                         let sequence = self.take_sequence();
                         let record = self.insert(key, sequence, data, icon);
-                        log_warn!("Icon modified before we saw it added: {}", record.describe());
+                        log_warn!("icon: added by modify {}", record.describe());
                     }
                 }
                 true
@@ -187,7 +200,7 @@ impl IconStore {
             NOTIFY_DELETE => match self.index_of(key) {
                 Some(index) => {
                     let record = self.records.remove(index);
-                    log_info!("Icon removed: {}", record.describe());
+                    log_info!("icon: removed {}", record.describe());
                     true
                 }
                 None => false,
@@ -195,13 +208,13 @@ impl IconStore {
             NOTIFY_SET_VERSION => {
                 match self.index_of(key) {
                     Some(index) => self.records[index].version = data.timeout_or_version,
-                    None => log_warn!("NIM_SETVERSION for an unknown icon {key:?}."),
+                    None => log_warn!("icon: NIM_SETVERSION ignored reason=unknown_icon {key}"),
                 }
                 false
             }
             NOTIFY_SET_FOCUS => false,
             other => {
-                log_warn!("Ignoring unknown notify icon message {other} for {key:?}.");
+                log_warn!("icon: message ignored reason=unknown message={other} {key}");
                 false
             }
         }
@@ -214,7 +227,7 @@ impl IconStore {
         self.records.retain(|record| {
             let alive = unsafe { IsWindow(Some(record.window)) }.as_bool();
             if !alive {
-                log_info!("Icon's window is gone: {}", record.describe());
+                log_info!("icon: pruned reason=window_gone {}", record.describe());
             }
             alive
         });

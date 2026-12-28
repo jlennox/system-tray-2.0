@@ -31,8 +31,8 @@ use crate::settings::Hotkey;
 use crate::startup;
 use crate::theme;
 use crate::win::{
-    AppResult, Context, copy_to_wide_buffer, cursor_position, low_word, module_instance, point_from_packed,
-    rect_contains, show_error,
+    AppResult, Context, copy_to_wide_buffer, cursor_position, describe_point, low_word, module_instance,
+    point_from_packed, rect_contains, show_error,
 };
 
 const CLASS_NAME: PCWSTR = w!("SystemTray2.Controller");
@@ -63,7 +63,7 @@ pub fn show_list_in_running_instance() -> AppResult<()> {
     let message = register_show_list_message()?;
     // We were just launched by the user, so we may pass the foreground on.
     if let Err(error) = unsafe { AllowSetForegroundWindow(process_id_of_window(window)) } {
-        log_warn!("AllowSetForegroundWindow for the running instance failed: {error}");
+        log_warn!("instance: AllowSetForegroundWindow failed: {error}");
     }
     unsafe { PostMessageW(Some(window), message, WPARAM(0), LPARAM(0)) }
         .context("Couldn't ask the running System Tray 2.0 to open its list")
@@ -124,7 +124,7 @@ impl Controller {
         let saved_hotkey = app().settings.borrow().hotkey;
         if let Err(error) = self.set_hotkey(saved_hotkey) {
             // The list still opens from the tray, so this isn't fatal.
-            log_error!("{error}");
+            log_error!("hotkey: {error}");
             show_error(&error);
         }
         Ok(())
@@ -154,7 +154,7 @@ The previous hotkey was lost too: {restore_error}"))?;
             return Err(error);
         }
         self.registered_hotkey.set(hotkey);
-        log_info!("Hotkey: {}.", hotkey.map_or("none".to_string(), hotkey::describe));
+        log_info!("hotkey: registered={}", hotkey.map_or("none".to_string(), hotkey::describe));
         Ok(())
     }
 
@@ -168,10 +168,10 @@ The previous hotkey was lost too: {restore_error}"))?;
         }
         let data = self.icon_data();
         if !unsafe { Shell_NotifyIconW(NIM_DELETE, &data) }.as_bool() {
-            log_warn!("Removing our tray icon failed.");
+            log_warn!("own_icon: NIM_DELETE failed");
         }
         if let Err(error) = unsafe { DestroyWindow(window) } {
-            log_warn!("Destroying the controller window failed: {error}");
+            log_warn!("controller: DestroyWindow failed: {error}");
         }
         self.window.set(HWND::default());
     }
@@ -187,10 +187,10 @@ The previous hotkey was lost too: {restore_error}"))?;
 
     fn on_hotkey(&self) {
         let Some(hotkey) = self.registered_hotkey.get() else {
-            log_warn!("WM_HOTKEY arrived without a registered hotkey.");
+            log_warn!("hotkey: WM_HOTKEY ignored, registered=none");
             return;
         };
-        log_info!("The hotkey {} was pressed.", hotkey::describe(hotkey));
+        log_info!("hotkey: pressed={}", hotkey::describe(hotkey));
         let position = hotkey.open_position.unwrap_or(app().settings.borrow().open_position);
         app().flyout.toggle_at(self.list_anchor(), position);
     }
@@ -210,7 +210,7 @@ The previous hotkey was lost too: {restore_error}"))?;
             return;
         }
         if let Err(error) = self.add_icon() {
-            log_error!("{error}");
+            log_error!("own_icon: {error}");
             show_error(&error);
         }
     }
@@ -270,12 +270,12 @@ The previous hotkey was lost too: {restore_error}"))?;
 
     fn update_icon_image(&self) {
         if let Err(error) = self.refresh_icon_image() {
-            log_error!("{error}");
+            log_error!("own_icon: {error}");
             return;
         }
         let data = self.icon_data();
         if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
-            log_warn!("Updating our tray icon's image failed.");
+            log_warn!("own_icon: NIM_MODIFY failed");
         }
     }
 
@@ -289,7 +289,7 @@ The previous hotkey was lost too: {restore_error}"))?;
         match unsafe { Shell_NotifyIconGetRect(&identifier) } {
             Ok(rect) => Some(rect),
             Err(error) => {
-                log_warn!("Shell_NotifyIconGetRect for our icon failed: {error}");
+                log_warn!("own_icon: Shell_NotifyIconGetRect failed: {error}");
                 None
             }
         }
@@ -300,17 +300,17 @@ The previous hotkey was lost too: {restore_error}"))?;
         let anchor = point_from_packed(wparam.0);
         match event {
             NIN_SELECT | NIN_KEYSELECT => {
-                log_info!("Our icon was selected (event {event:#x}) at {anchor:?}.");
+                log_info!("own_icon: selected event={event:#x} anchor={}", describe_point(anchor));
                 if let Some(until) = self.suppress_select_until.take()
                     && Instant::now() < until
                 {
-                    log_info!("Not reopening: that click is what just closed the list.");
+                    log_info!("own_icon: selection ignored reason=same_click_closed_list");
                     return;
                 }
                 app().flyout.toggle(anchor);
             }
             WM_CONTEXTMENU => {
-                log_info!("Our icon's menu was requested at {anchor:?}.");
+                log_info!("own_icon: menu anchor={}", describe_point(anchor));
                 self.suppress_select_until.set(None);
                 self.show_menu(anchor);
             }
@@ -323,7 +323,7 @@ The previous hotkey was lost too: {restore_error}"))?;
         let menu = match unsafe { CreatePopupMenu() } {
             Ok(menu) => menu,
             Err(error) => {
-                log_error!("CreatePopupMenu failed: {error}");
+                log_error!("own_icon: CreatePopupMenu failed: {error}");
                 return;
             }
         };
@@ -338,22 +338,22 @@ The previous hotkey was lost too: {restore_error}"))?;
                 // Documented requirement for tray menus: be foreground while
                 // the menu is up, and post a message afterwards.
                 if !SetForegroundWindow(window).as_bool() {
-                    log_warn!("SetForegroundWindow before the tray menu failed.");
+                    log_warn!("own_icon: SetForegroundWindow failed");
                 }
                 let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN;
                 let command = TrackPopupMenuEx(menu, flags.0, anchor.x, anchor.y, window, None).0 as usize;
                 if let Err(error) = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0)) {
-                    log_warn!("Posting WM_NULL after the menu failed: {error}");
+                    log_warn!("own_icon: PostMessageW(WM_NULL) failed: {error}");
                 }
                 command
             },
             Err(error) => {
-                log_error!("Building the tray menu failed: {error}");
+                log_error!("own_icon: AppendMenuW failed: {error}");
                 0
             }
         };
         if let Err(error) = unsafe { DestroyMenu(menu) } {
-            log_warn!("DestroyMenu failed: {error}");
+            log_warn!("own_icon: DestroyMenu failed: {error}");
         }
         match command {
             MENU_START_WITH_WINDOWS => startup::toggle(),
@@ -367,7 +367,7 @@ fn primary_work_area_corner() -> POINT {
     let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
     let mut monitor_info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     if !unsafe { GetMonitorInfoW(monitor, &mut monitor_info) }.as_bool() {
-        log_warn!("GetMonitorInfoW for the primary monitor failed.");
+        log_warn!("controller: GetMonitorInfoW(primary) failed");
     }
     POINT { x: monitor_info.rcWork.right - 1, y: monitor_info.rcWork.bottom - 1 }
 }
@@ -382,7 +382,7 @@ unsafe extern "system" fn window_procedure(window: HWND, message: u32, wparam: W
         }
         CHEVRON_CLICKED_MESSAGE => {
             let anchor = point_from_packed(lparam.0 as usize);
-            log_info!("The chevron was clicked; toggling the list.");
+            log_info!("chevron: clicked anchor={}", describe_point(anchor));
             app().flyout.toggle(anchor);
             LRESULT(0)
         }
@@ -393,7 +393,7 @@ unsafe extern "system" fn window_procedure(window: HWND, message: u32, wparam: W
             LRESULT(0)
         }
         _ if show_list_message != 0 && message == show_list_message => {
-            log_info!("Another launch asked us to open the list.");
+            log_info!("instance: second launch, opening list");
             controller.show_list();
             LRESULT(0)
         }

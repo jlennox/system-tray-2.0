@@ -19,7 +19,7 @@ pub fn is_enabled() -> bool {
 /// Flips the setting, telling the user when the registry refuses.
 pub fn toggle() {
     if let Err(error) = set_enabled(!is_enabled()) {
-        log_error!("{error}");
+        log_error!("startup: {error}");
         show_error(&error);
     }
 }
