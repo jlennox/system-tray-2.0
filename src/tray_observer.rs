@@ -39,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, PCWSTR, w};
 
 use crate::app::{self, app};
+use crate::chevron;
 use crate::gdi::OwnedIcon;
 use crate::hook_library::HookLibrary;
 use crate::icon_store::copy_icon;
@@ -266,6 +267,7 @@ impl TrayObserver {
         let error = match self.hook_explorer() {
             Ok(()) => {
                 app().controller.on_taskbar_created();
+                chevron::search_now();
                 // Apps answered Explorer's broadcast before the hook was in
                 // place; ask again so their icons come past it.
                 self.broadcast_taskbar_created();

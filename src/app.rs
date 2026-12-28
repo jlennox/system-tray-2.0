@@ -69,7 +69,8 @@ pub fn save_settings() {
 
 pub fn notify_store_changed() {
     app().flyout.on_store_changed();
-    chevron::request_refresh();
+    let icon_count = app().store.borrow().records().len();
+    chevron::on_icons_changed(icon_count);
 }
 
 pub fn run(options: Options) -> AppResult<()> {

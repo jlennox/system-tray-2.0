@@ -10,7 +10,7 @@
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::Com::{
@@ -38,7 +38,12 @@ pub const CHEVRON_CLICKED_MESSAGE: u32 = WM_APP + 2;
 /// Posted to the list's window when a mouse button goes down outside it.
 pub const CLICKED_OUTSIDE_MESSAGE: u32 = WM_APP + 3;
 
+/// How often a located chevron's position is checked.
 const REFRESH_INTERVAL: Duration = Duration::from_millis(1_000);
+/// The wait between searches for a chevron that isn't found doubles from the
+/// first of these up to the second.
+const FIRST_SEARCH_DELAY: Duration = Duration::from_secs(1);
+const LONGEST_SEARCH_DELAY: Duration = Duration::from_secs(60);
 /// Explorer lays the tray out again shortly after an icon changes.
 const LAYOUT_SETTLE_DELAY: Duration = Duration::from_millis(200);
 /// The window class of standard popup menus.
@@ -64,8 +69,13 @@ static HOOK_STATE: Mutex<HookState> = Mutex::new(HookState {
     flyout_window: 0,
     swallowing_up: false,
 });
-static REFRESH_REQUESTS: Mutex<Option<Sender<()>>> = Mutex::new(None);
+static LOCATOR_REQUESTS: Mutex<Option<Sender<LocatorRequest>>> = Mutex::new(None);
 static THREADS: Mutex<Option<Threads>> = Mutex::new(None);
+
+enum LocatorRequest {
+    IconsChanged { count: usize },
+    SearchNow,
+}
 
 struct Threads {
     /// The mouse hook thread's ID and handle, when clicks are intercepted.
@@ -81,11 +91,11 @@ pub fn start(controller_window: HWND, flyout_window: HWND, intercept_clicks: boo
         state.controller_window = controller_window.0 as isize;
         state.flyout_window = flyout_window.0 as isize;
     }
-    let (refresh_sender, refresh_receiver) = mpsc::channel();
-    *REFRESH_REQUESTS.lock().expect("the refresh lock isn't poisoned") = Some(refresh_sender);
+    let (request_sender, request_receiver) = mpsc::channel();
+    *LOCATOR_REQUESTS.lock().expect("the locator requests lock isn't poisoned") = Some(request_sender);
     let locator = thread::Builder::new()
         .name("chevron-locator".to_string())
-        .spawn(move || run_locator(refresh_receiver))
+        .spawn(move || run_locator(request_receiver))
         .context("Couldn't start the chevron locator thread")?;
 
     let hook = if intercept_clicks {
@@ -115,16 +125,26 @@ pub fn stop() {
         }
     }
     // Dropping the sender ends the locator's wait.
-    *REFRESH_REQUESTS.lock().expect("the refresh lock isn't poisoned") = None;
+    *LOCATOR_REQUESTS.lock().expect("the locator requests lock isn't poisoned") = None;
     if threads.locator.join().is_err() {
         log_error!("The chevron locator thread panicked.");
     }
 }
 
-/// Icons changed, so the chevron may have moved.
-pub fn request_refresh() {
-    if let Some(sender) = REFRESH_REQUESTS.lock().expect("the refresh lock isn't poisoned").as_ref()
-        && sender.send(()).is_err()
+/// Icons changed, so the chevron may have moved. A different number of them
+/// may also have made it appear.
+pub fn on_icons_changed(count: usize) {
+    send_request(LocatorRequest::IconsChanged { count });
+}
+
+/// Looks for a missing chevron without waiting out the delay between searches.
+pub fn search_now() {
+    send_request(LocatorRequest::SearchNow);
+}
+
+fn send_request(request: LocatorRequest) {
+    if let Some(sender) = LOCATOR_REQUESTS.lock().expect("the locator requests lock isn't poisoned").as_ref()
+        && sender.send(request).is_err()
     {
         log_warn!("The chevron locator thread has stopped.");
     }
@@ -249,25 +269,26 @@ fn post(window: isize, message: u32, lparam: LPARAM) {
     }
 }
 
-fn run_locator(requests: Receiver<()>) {
+fn run_locator(requests: Receiver<LocatorRequest>) {
     if let Err(error) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
         log_error!("CoInitializeEx on the chevron locator thread failed: {error}");
         return;
     }
     match unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) } {
         Ok(automation) => {
-            let mut locator = Locator { automation, element: None, published: None, problem: None };
-            locator.refresh();
+            let mut locator = Locator {
+                automation,
+                element: None,
+                published: None,
+                problem: None,
+                icon_count: 0,
+                search_delay: FIRST_SEARCH_DELAY,
+            };
             loop {
-                match requests.recv_timeout(REFRESH_INTERVAL) {
-                    Ok(()) => {
-                        thread::sleep(LAYOUT_SETTLE_DELAY);
-                        while requests.try_recv().is_ok() {}
-                    }
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
                 locator.refresh();
+                if !locator.wait(&requests) {
+                    break;
+                }
             }
         }
         Err(error) => log_error!("Creating the UI Automation client failed: {error}"),
@@ -281,6 +302,9 @@ struct Locator {
     published: Option<RECT>,
     /// Why the last search failed, to log it once rather than every second.
     problem: Option<String>,
+    icon_count: usize,
+    /// How long to wait before searching again if the chevron isn't found.
+    search_delay: Duration,
 }
 
 /// A tray button with the chevron's automation ID and class.
@@ -305,7 +329,52 @@ fn has_chevron_glyph(texts: &[String]) -> bool {
     texts.iter().any(|text| CHEVRON_GLYPHS.contains(&text.as_str()))
 }
 
+fn longer_search_delay(delay: Duration) -> Duration {
+    (delay * 2).min(LONGEST_SEARCH_DELAY)
+}
+
 impl Locator {
+    /// Waits until the next refresh is due. Returns false when it's time to stop.
+    fn wait(&mut self, requests: &Receiver<LocatorRequest>) -> bool {
+        let delay = if self.element.is_some() {
+            self.search_delay = FIRST_SEARCH_DELAY;
+            REFRESH_INTERVAL
+        } else {
+            let delay = self.search_delay;
+            self.search_delay = longer_search_delay(delay);
+            delay
+        };
+        let due = Instant::now() + delay;
+        loop {
+            match requests.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(request) => {
+                    if self.accept(request) {
+                        thread::sleep(LAYOUT_SETTLE_DELAY);
+                        while let Ok(request) = requests.try_recv() {
+                            self.accept(request);
+                        }
+                        return true;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => return true,
+                Err(RecvTimeoutError::Disconnected) => return false,
+            }
+        }
+    }
+
+    /// Returns whether to refresh now. Some apps update their icon every
+    /// second, so updates alone don't cut the wait between searches short.
+    fn accept(&mut self, request: LocatorRequest) -> bool {
+        let search = match request {
+            LocatorRequest::IconsChanged { count } => std::mem::replace(&mut self.icon_count, count) != count,
+            LocatorRequest::SearchNow => true,
+        };
+        if search {
+            self.search_delay = FIRST_SEARCH_DELAY;
+        }
+        search || self.element.is_some()
+    }
+
     fn refresh(&mut self) {
         let mut bounds = self.current_bounds();
         if bounds.is_none() {
@@ -431,5 +500,15 @@ mod tests {
         assert!(!has_chevron_glyph(&texts(&["DEU"])));
         assert!(!has_chevron_glyph(&texts(&["\u{E839}"])));
         assert!(!has_chevron_glyph(&[]));
+    }
+
+    #[test]
+    fn search_delay_doubles_up_to_the_longest() {
+        let delays: Vec<u64> =
+            std::iter::successors(Some(FIRST_SEARCH_DELAY), |delay| Some(longer_search_delay(*delay)))
+                .take(8)
+                .map(|delay| delay.as_secs())
+                .collect();
+        assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60]);
     }
 }

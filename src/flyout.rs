@@ -790,6 +790,7 @@ impl Flyout {
         }
         self.focus_filter();
         chevron::set_flyout_bounds(Some(bounds));
+        chevron::search_now();
         let row_count = self.state.borrow().rows.len();
         let foreground = unsafe { GetForegroundWindow() } == window;
         log_info!(
