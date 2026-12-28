@@ -6,9 +6,9 @@ An improved system tray flyout for Windows 11.
 - Sortable and searchable list.
 - Has things important to humans, like words, not just a dozen small difficult to differentiate blue icons.
 
-![Normal view](screenshots/small.png)
+<img src="screenshots/small.png" alt="Normal view" width="627">
 
-![Showing the hidden icons](screenshots/large.png)
+<img src="screenshots/large.png" alt="Showing the hidden icons" width="608">
 
 ## How it works
 
